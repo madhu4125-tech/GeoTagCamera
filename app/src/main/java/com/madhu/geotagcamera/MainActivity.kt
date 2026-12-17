@@ -92,8 +92,11 @@ class MainActivity : ComponentActivity() {
     private var location: Location? = null
     private var geoTitle = ""
     private var geoAddr = ""
-    private var geoKey = ""
+    private var geoLoc: Location? = null
     private var geoTime = 0L
+    private var lookupBusy = false
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val retryLookup = Runnable { location?.let { lookupAddress(it) } }
 
     private var qrMode = 0
     private val modeNames = listOf("Maps link", "geo link", "Coordinates")
@@ -181,6 +184,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null)
         overlay?.close()
         overlayThread.quitSafely()
         worker.shutdown()
@@ -524,18 +528,38 @@ class MainActivity : ComponentActivity() {
         lookupAddress(loc)
     }
 
+    private fun needsLookup(): Boolean {
+        val l = location ?: return false
+        val g = geoLoc ?: return true
+        return l.distanceTo(g) >= 30f
+    }
+
     private fun lookupAddress(l: Location) {
-        val key = String.format(Locale.US, "%.4f,%.4f", l.latitude, l.longitude)
+        if (!needsLookup()) return
+        uiHandler.removeCallbacks(retryLookup)
         val now = SystemClock.elapsedRealtime()
-        if (key == geoKey || now - geoTime < 15000) return
+        if (lookupBusy || now - geoTime < 5000) {
+            // Too soon: try again shortly, so a phone that stopped moving still gets its new address.
+            uiHandler.postDelayed(retryLookup, 5000)
+            return
+        }
         geoTime = now
+        lookupBusy = true
+        val lat = l.latitude
+        val lon = l.longitude
+        val snapshot = Location(l)
         lifecycleScope.launch {
-            val r = withContext(Dispatchers.IO) { reverse(l.latitude, l.longitude) }
+            val r = withContext(Dispatchers.IO) { reverse(lat, lon) }
+            lookupBusy = false
             if (r != null) {
                 geoTitle = r.first
                 geoAddr = r.second
-                geoKey = key
+                geoLoc = snapshot
                 refreshStamp()
+            }
+            if (needsLookup()) {
+                uiHandler.removeCallbacks(retryLookup)
+                uiHandler.postDelayed(retryLookup, if (r != null) 1000L else 8000L)
             }
         }
     }
@@ -585,11 +609,15 @@ class MainActivity : ComponentActivity() {
         val l = location
         val manualTitle = prefs.getString("title", "") ?: ""
         val manualAddr = prefs.getString("addr", "") ?: ""
+        val g = geoLoc
+        val geoFresh = l != null && g != null && l.distanceTo(g) < 100f
+        val gt = if (geoFresh) geoTitle else ""
+        val ga = if (geoFresh) geoAddr else ""
         val title = manualTitle.ifBlank {
-            geoTitle.ifBlank { if (l != null) "Location locked" else "Finding place…" }
+            gt.ifBlank { if (l != null) "Location locked" else "Finding place…" }
         }
         val addr = manualAddr.ifBlank {
-            geoAddr.ifBlank {
+            ga.ifBlank {
                 if (l != null)
                     "Lat " + StampRenderer.f6(l.latitude) + ", Long " + StampRenderer.f6(l.longitude) +
                         " (±" + l.accuracy.roundToInt() + " m)"
@@ -640,6 +668,10 @@ class MainActivity : ComponentActivity() {
                     .putString("title", t.text.toString().trim())
                     .putString("addr", a.text.toString().trim())
                     .apply()
+                refreshStamp()
+            }
+            .setNeutralButton("Use auto") { _, _ ->
+                prefs.edit().remove("title").remove("addr").apply()
                 refreshStamp()
             }
             .setNegativeButton("Cancel", null)
