@@ -570,9 +570,14 @@ class MainActivity : ComponentActivity() {
             if (Geocoder.isPresent()) {
                 val a = Geocoder(this, Locale.ENGLISH).getFromLocation(lat, lon, 1)?.firstOrNull()
                 if (a != null) {
-                    val place = a.subLocality ?: a.locality ?: a.subAdminArea ?: ""
-                    val title = listOf(place, a.adminArea).filter { !it.isNullOrBlank() }.joinToString(", ")
                     val addr = a.getAddressLine(0) ?: ""
+                    // Build the title from the address line itself so the two always agree:
+                    // skip a leading plus code (e.g. 42MX+R65) and take the first place name.
+                    val parts = addr.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    val plus = Regex("^[23456789CFGHJMPQRVWX]{4,8}\\+[23456789CFGHJMPQRVWX]*$")
+                    val firstPlace = parts.firstOrNull { !plus.matches(it.substringBefore(" ")) && !plus.matches(it) }
+                    val place = firstPlace ?: (a.subLocality ?: a.locality ?: a.subAdminArea ?: "")
+                    val title = listOf(place, a.adminArea).filter { !it.isNullOrBlank() }.joinToString(", ")
                     if (addr.isNotBlank()) return Pair(title, addr)
                 }
             }
