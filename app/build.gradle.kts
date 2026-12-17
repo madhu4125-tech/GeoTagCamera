@@ -15,7 +15,19 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("geotag.keystore")
+            storePassword = "geotag123"
+            keyAlias = "geotag"
+            keyPassword = "geotag123"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
             isMinifyEnabled = false
         }
