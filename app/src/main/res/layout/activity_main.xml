@@ -70,6 +70,15 @@
             android:text="Mode: Photo"
             android:textColor="#FFB000" />
 
+        <Button
+            android:id="@+id/reportsBtn"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:text="Reports"
+            android:textColor="#FFFFFF" />
+
         <ImageView
             android:id="@+id/thumb"
             android:layout_width="56dp"

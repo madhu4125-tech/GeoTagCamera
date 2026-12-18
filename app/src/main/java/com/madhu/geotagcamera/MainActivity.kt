@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
             refreshStamp()
         }
         b.editBtn.setOnClickListener { showEdit() }
+        b.reportsBtn.setOnClickListener { startActivity(Intent(this, ReportsActivity::class.java)) }
         b.thumb.setOnClickListener {
             val u = lastUri ?: return@setOnClickListener
             try {
