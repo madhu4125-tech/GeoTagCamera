@@ -157,16 +157,9 @@ class MainActivity : ComponentActivity() {
         b.editBtn.setOnClickListener { showEdit() }
         b.reportsBtn.setOnClickListener { startActivity(Intent(this, ReportsActivity::class.java)) }
         b.thumb.setOnClickListener {
-            val u = lastUri ?: return@setOnClickListener
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(u, contentResolver.getType(u) ?: "*/*")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                )
-            } catch (e: Exception) {
-                toast("No gallery app found")
-            }
+            val i = Intent(this, ViewerActivity::class.java)
+            lastUri?.let { i.putExtra("uri", it.toString()) }
+            startActivity(i)
         }
 
         refreshStamp()

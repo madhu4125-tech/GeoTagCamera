@@ -283,8 +283,8 @@ class ReportsActivity : ComponentActivity() {
             ReportType.KMZ -> "KMZ Report"
             ReportType.KML -> "KML Report"
         }
-        val hint = if (single != null) "Tap a photo to use it." else when (type) {
-            ReportType.PHOTO -> "Tap photos to include. They appear in the order you pick them."
+        val hint = if (single != null) "Tap a photo to use it. Press and hold to preview." else when (type) {
+            ReportType.PHOTO -> "Tap photos to include, in the order you want. Press and hold to preview."
             ReportType.BEFORE_AFTER -> "Pick photos in pairs: first the Before, then the After."
             ReportType.KMZ, ReportType.KML -> "Pick photos to put on the map. Photos without a GPS position are skipped."
         }
@@ -332,6 +332,10 @@ class ReportsActivity : ComponentActivity() {
         }
         adapter = ad
         grid.adapter = ad
+        grid.setOnItemLongClickListener { _, _, position, _ ->
+            startActivity(Intent(this, ViewerActivity::class.java).putExtra("uri", photos[position].uri.toString()))
+            true
+        }
         grid.setOnItemClickListener { _, _, position, _ ->
             val p = photos[position]
             if (single != null) {
