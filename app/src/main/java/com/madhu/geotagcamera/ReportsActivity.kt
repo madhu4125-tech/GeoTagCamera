@@ -36,6 +36,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.widget.doAfterTextChanged
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.text.SimpleDateFormat
@@ -48,6 +49,14 @@ private enum class ReportType { PHOTO, BEFORE_AFTER, KMZ, KML }
 private const val NAVY = 0xFF14213D.toInt()
 private const val GRAY = 0xFF5F6B7A.toInt()
 private const val LINE = 0xFFDDE3EC.toInt()
+
+private class Group(
+    var title: String = "",
+    var before: ReportPhoto? = null,
+    var after: ReportPhoto? = null,
+    var beforeDesc: String = "",
+    var afterDesc: String = ""
+)
 
 /** Square grid cell with a thumbnail and a selection-order badge. */
 private class Cell(ctx: Context, d: Float) : FrameLayout(ctx) {
@@ -96,6 +105,9 @@ class ReportsActivity : ComponentActivity() {
     private var countText: TextView? = null
     private var emptyText: TextView? = null
     private var loading = false
+    private val groups = ArrayList<Group>()
+    private var summary = ""
+    private var pickCallback: ((ReportPhoto) -> Unit)? = null
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         loadPhotos()
@@ -106,7 +118,7 @@ class ReportsActivity : ComponentActivity() {
         prefs = getSharedPreferences("geotag", MODE_PRIVATE)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (inPicker) showHome() else finish()
+                goBack()
             }
         })
         showHome()
@@ -116,6 +128,17 @@ class ReportsActivity : ComponentActivity() {
         ui.removeCallbacksAndMessages(null)
         bg.shutdown()
         super.onDestroy()
+    }
+
+    private fun goBack() {
+        when {
+            pickCallback != null -> {
+                pickCallback = null
+                showComposer()
+            }
+            inPicker -> showHome()
+            else -> finish()
+        }
     }
 
     // ------------------------------------------------------------ home
@@ -163,7 +186,7 @@ class ReportsActivity : ComponentActivity() {
             setTextColor(NAVY)
             setPadding(dp(12), 0, dp(14), dp(4))
             contentDescription = "Back"
-            setOnClickListener { if (inPicker) showHome() else finish() }
+            setOnClickListener { goBack() }
         }
         val t = TextView(this).apply {
             text = title
@@ -242,18 +265,25 @@ class ReportsActivity : ComponentActivity() {
 
     // ------------------------------------------------------------ picker
 
-    private fun openPicker(type: ReportType) {
+    private fun openPicker(type: ReportType, single: ((ReportPhoto) -> Unit)? = null) {
         mode = type
-        selected.clear()
+        if (type == ReportType.BEFORE_AFTER && single == null) {
+            inPicker = true
+            if (groups.isEmpty()) groups.add(Group())
+            showComposer()
+            return
+        }
+        pickCallback = single
+        if (single == null) selected.clear()
         inPicker = true
 
-        val title = when (type) {
+        val title = if (single != null) "Choose photo" else when (type) {
             ReportType.PHOTO -> "Photo Report"
             ReportType.BEFORE_AFTER -> "Before / After"
             ReportType.KMZ -> "KMZ Report"
             ReportType.KML -> "KML Report"
         }
-        val hint = when (type) {
+        val hint = if (single != null) "Tap a photo to use it." else when (type) {
             ReportType.PHOTO -> "Tap photos to include. They appear in the order you pick them."
             ReportType.BEFORE_AFTER -> "Pick photos in pairs: first the Before, then the After."
             ReportType.KMZ, ReportType.KML -> "Pick photos to put on the map. Photos without a GPS position are skipped."
@@ -263,7 +293,7 @@ class ReportsActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
         }
-        root.addView(topBar(title, Pair("Select all", { toggleAll() })))
+        root.addView(topBar(title, if (single != null) null else Pair("Select all", { toggleAll() })))
         root.addView(TextView(this).apply {
             text = hint
             textSize = 13f
@@ -304,6 +334,12 @@ class ReportsActivity : ComponentActivity() {
         grid.adapter = ad
         grid.setOnItemClickListener { _, _, position, _ ->
             val p = photos[position]
+            if (single != null) {
+                pickCallback = null
+                single(p)
+                showComposer()
+                return@setOnItemClickListener
+            }
             if (!selected.remove(p)) selected.add(p)
             ad.notifyDataSetChanged()
             updateCount()
@@ -327,6 +363,7 @@ class ReportsActivity : ComponentActivity() {
             setPadding(dp(16), dp(10), dp(16), dp(10))
             setBackgroundColor(Color.WHITE)
             elevation = dp(8).toFloat()
+            if (single != null) visibility = View.GONE
         }
         val count = TextView(this).apply {
             textSize = 15f
@@ -467,9 +504,275 @@ class ReportsActivity : ComponentActivity() {
         }
     }
 
+    // ------------------------------------------------------------ before / after composer
+
+    private fun dashed(fill: Int, radius: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(2), 0xFFC9D1DC.toInt(), dp(8).toFloat(), dp(6).toFloat())
+    }
+
+    private fun showComposer(scrollDown: Boolean = false) {
+        inPicker = true
+        mode = ReportType.BEFORE_AFTER
+        if (groups.isEmpty()) groups.add(Group())
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFF7F9FC.toInt())
+        }
+        root.addView(topBar("Before / After", Pair("Details", { askDetails(false) {} })))
+
+        val sv = ScrollView(this).apply { isFillViewport = true }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+
+        col.addView(TextView(this).apply {
+            text = SimpleDateFormat("EEEE, dd/MM/yyyy\nhh:mm a", Locale.US).format(Date())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(NAVY)
+            gravity = Gravity.END
+        }, LinearLayout.LayoutParams(-1, -2))
+        col.addView(TextView(this).apply {
+            text = "Before / After Report"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(NAVY)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(10))
+        }, LinearLayout.LayoutParams(-1, -2))
+        col.addView(View(this).apply { setBackgroundColor(0xFFFFC107.toInt()) }, LinearLayout.LayoutParams(-1, dp(2)))
+
+        val sum = EditText(this).apply {
+            hint = "Add Summary (Optional)"
+            setText(summary)
+            textSize = 15f
+            setTextColor(NAVY)
+            background = null
+            setPadding(0, dp(14), 0, dp(10))
+            doAfterTextChanged { summary = it?.toString() ?: "" }
+        }
+        col.addView(sum, LinearLayout.LayoutParams(-1, -2))
+
+        groups.forEachIndexed { gi, g ->
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            head.addView(EditText(this).apply {
+                hint = "Comparison " + (gi + 1)
+                setText(g.title)
+                textSize = 22f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(NAVY)
+                setSingleLine()
+                doAfterTextChanged { g.title = it?.toString() ?: "" }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (groups.size > 1) {
+                head.addView(TextView(this).apply {
+                    text = "Remove"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(0xFFE53935.toInt())
+                    setPadding(dp(10), dp(8), dp(4), dp(8))
+                    setOnClickListener {
+                        groups.remove(g)
+                        showComposer()
+                    }
+                })
+            }
+            col.addView(head, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(slot(g, true), LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+            row.addView(slot(g, false), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
+            col.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+
+        col.addView(TextView(this).apply {
+            text = "+  Add Comparison Group"
+            textSize = 16f
+            setTextColor(NAVY)
+            gravity = Gravity.CENTER
+            background = dashed(0xFFF0F2F8.toInt(), 14)
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            setOnClickListener {
+                groups.add(Group())
+                showComposer(true)
+            }
+        }, LinearLayout.LayoutParams(-2, -2).apply {
+            topMargin = dp(22)
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+
+        sv.addView(col)
+        root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(8).toFloat()
+        }
+        bottom.addView(TextView(this).apply {
+            text = groups.size.toString() + (if (groups.size == 1) " comparison" else " comparisons")
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(NAVY)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        bottom.addView(Button(this).apply {
+            text = "Create report"
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            background = GradientDrawable().apply {
+                setColor(NAVY)
+                cornerRadius = dp(10).toFloat()
+            }
+            setPadding(dp(22), dp(10), dp(22), dp(10))
+            setOnClickListener { onCreateClicked() }
+        })
+        root.addView(bottom)
+
+        setContentView(root)
+        if (scrollDown) sv.post { sv.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** One Before or After slot with its description box. */
+    private fun slot(g: Group, isBefore: Boolean): View {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val photo = if (isBefore) g.before else g.after
+        val box = FrameLayout(this).apply {
+            background = dashed(0xFFF3F3F3.toInt(), 16)
+            isClickable = true
+            setOnClickListener {
+                openPicker(ReportType.BEFORE_AFTER) { p -> if (isBefore) g.before = p else g.after = p }
+            }
+        }
+        if (photo == null) {
+            val c = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            c.addView(TextView(this).apply {
+                text = "+"
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xFFB8BDC6.toInt())
+                }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
+            c.addView(TextView(this).apply {
+                text = "Tap to add"
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(GRAY)
+                setPadding(0, dp(10), 0, 0)
+            })
+            box.addView(c, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            val iv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    setColor(0xFFE0E4EA.toInt())
+                    cornerRadius = dp(16).toFloat()
+                }
+                clipToOutline = true
+            }
+            box.addView(iv, FrameLayout.LayoutParams(-1, -1))
+            val key = "L|" + photo.uri
+            val hit = thumbs.get(key)
+            if (hit != null) iv.setImageBitmap(hit) else bg.execute {
+                val bmp = Img.decode(this, photo.uri, 700)
+                if (bmp != null) {
+                    thumbs.put(key, bmp)
+                    ui.post { iv.setImageBitmap(bmp) }
+                }
+            }
+            box.addView(TextView(this).apply {
+                text = "×"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xAA000000.toInt())
+                }
+                contentDescription = "Remove photo"
+                setOnClickListener {
+                    if (isBefore) g.before = null else g.after = null
+                    showComposer()
+                }
+            }, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(8), dp(8), 0, 0)
+            })
+        }
+        box.addView(TextView(this).apply {
+            text = if (isBefore) "Before" else "After"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(if (isBefore) 0xFFE53935.toInt() else 0xFF22C55E.toInt())
+                cornerRadius = dp(6).toFloat()
+            }
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            setMargins(0, dp(10), dp(10), 0)
+        })
+        wrap.addView(box, LinearLayout.LayoutParams(-1, dp(230)))
+        wrap.addView(EditText(this).apply {
+            hint = "Add a description (optional)"
+            setText(if (isBefore) g.beforeDesc else g.afterDesc)
+            textSize = 14f
+            setTextColor(NAVY)
+            background = null
+            setPadding(0, dp(10), 0, dp(4))
+            minLines = 2
+            gravity = Gravity.TOP
+            doAfterTextChanged {
+                if (isBefore) g.beforeDesc = it?.toString() ?: "" else g.afterDesc = it?.toString() ?: ""
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
+        return wrap
+    }
+
+    private fun createBeforeAfter() {
+        val used = groups.filter { it.before != null || it.after != null }
+        if (used.isEmpty()) {
+            toast("Add a Before and an After photo")
+            return
+        }
+        val out = ArrayList<BAGroup>()
+        used.forEachIndexed { i, g ->
+            val b = g.before
+            val a = g.after
+            if (b == null || a == null) {
+                toast("Comparison " + (groups.indexOf(g) + 1) + " needs both a Before and an After photo")
+                return
+            }
+            out.add(BAGroup(g.title.trim().ifBlank { "Comparison " + (i + 1) }, b, a, g.beforeDesc.trim(), g.afterDesc.trim()))
+        }
+        val info = ReportInfo(
+            prefs.getString("rep_company", "") ?: "",
+            prefs.getString("rep_project", "") ?: "",
+            summary.trim()
+        )
+        generate(info, out)
+    }
+
     // ------------------------------------------------------------ create
 
     private fun onCreateClicked() {
+        if (mode == ReportType.BEFORE_AFTER) {
+            createBeforeAfter()
+            return
+        }
         if (selected.isEmpty()) {
             toast("Select at least one photo")
             return
@@ -493,7 +796,7 @@ class ReportsActivity : ComponentActivity() {
         }
     }
 
-    private fun askDetails() {
+    private fun askDetails(showNotes: Boolean = true, onDone: (ReportInfo) -> Unit = { generate(it) }) {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), 0)
@@ -512,31 +815,28 @@ class ReportsActivity : ComponentActivity() {
         }
         val company = field("Company name", "rep_company", 1)
         val project = field("Project / report title", "rep_project", 1)
-        val notes = field(
-            if (mode == ReportType.BEFORE_AFTER) "Description of the change" else "Notes (optional)",
-            "rep_notes", 3
-        )
+        val notes = if (showNotes) field("Notes (optional)", "rep_notes", 3) else null
         AlertDialog.Builder(this)
             .setTitle("Report details")
             .setView(col)
-            .setPositiveButton("Create") { _, _ ->
+            .setPositiveButton(if (showNotes) "Create" else "Save") { _, _ ->
                 val info = ReportInfo(
                     company.text.toString().trim(),
                     project.text.toString().trim(),
-                    notes.text.toString().trim()
+                    notes?.text?.toString()?.trim() ?: ""
                 )
-                prefs.edit()
+                val ed = prefs.edit()
                     .putString("rep_company", info.company)
                     .putString("rep_project", info.project)
-                    .putString("rep_notes", info.notes)
-                    .apply()
-                generate(info)
+                if (showNotes) ed.putString("rep_notes", info.notes)
+                ed.apply()
+                onDone(info)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun generate(info: ReportInfo) {
+    private fun generate(info: ReportInfo, baGroups: List<BAGroup> = emptyList()) {
         val list = ArrayList(selected)
         val dlg = AlertDialog.Builder(this).setMessage("Creating report…").setCancelable(false).show()
         bg.execute {
@@ -555,7 +855,7 @@ class ReportsActivity : ComponentActivity() {
                     ReportType.BEFORE_AFTER -> {
                         file = File(dir, "BeforeAfter_$stamp.pdf")
                         mime = "application/pdf"
-                        ReportBuilders.beforeAfter(this, list, info, file)
+                        ReportBuilders.beforeAfter(this, baGroups, info, file)
                     }
                     ReportType.KMZ -> {
                         file = File(dir, "Photos_$stamp.kmz")

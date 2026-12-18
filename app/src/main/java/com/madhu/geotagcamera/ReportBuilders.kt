@@ -34,6 +34,14 @@ data class ReportPhoto(
 
 data class ReportInfo(val company: String, val project: String, val notes: String)
 
+data class BAGroup(
+    val title: String,
+    val before: ReportPhoto,
+    val after: ReportPhoto,
+    val beforeDesc: String,
+    val afterDesc: String
+)
+
 object Img {
     /** Decodes an image so its longest side is at most maxDim (keeps memory small). */
     fun decode(ctx: Context, uri: Uri, maxDim: Int): Bitmap? {
@@ -208,48 +216,70 @@ object ReportBuilders {
 
     // ---------------------------------------------------------------- Before / After (PDF)
 
-    fun beforeAfter(ctx: Context, photos: List<ReportPhoto>, info: ReportInfo, out: File) {
+    fun beforeAfter(ctx: Context, groups: List<BAGroup>, info: ReportInfo, out: File) {
         val doc = PdfDocument()
         val boxW = (PW - 2 * M - 16f) / 2f
-        var pageNo = 0
-        var i = 0
-        while (i + 1 < photos.size) {
-            pageNo++
-            val before = photos[i]
-            val after = photos[i + 1]
+        var pageNo = 1
+
+        // Summary page
+        run {
             val page = doc.startPage(PdfDocument.PageInfo.Builder(PW, PH, pageNo).create())
             val c = page.canvas
-            header(c, info, "Before / After")
-            c.drawText("Before / After ${pageNo}", M, 104f, paint(20f, NAVY, true))
-
-            val sides = listOf(
-                Triple(before, "BEFORE", 0xFF455A64.toInt()),
-                Triple(after, "AFTER", 0xFF2E7D32.toInt())
-            )
-            sides.forEachIndexed { k, (p, label, color) ->
-                val x = M + k * (boxW + 16f)
-                val chip = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
-                c.drawRoundRect(RectF(x, 120f, x + 70f, 140f), 6f, 6f, chip)
-                c.drawText(label, x + 35f, 134f, paint(10f, Color.WHITE, true, Paint.Align.CENTER))
-                val bmp = Img.decode(ctx, p.uri, 1200)
-                drawFit(c, bmp, x, 146f, boxW, 300f)
-                bmp?.recycle()
-                var y = 146f + 300f + 18f
-                c.drawText(fmt(p.dateMs), x, y, paint(10f, GRAY)); y += 14f
-                c.drawText(if (p.hasGps) "Lat " + f6(p.lat!!) else "Location not available", x, y, paint(10f, Color.BLACK, true)); y += 13f
-                if (p.hasGps) { c.drawText("Long " + f6(p.lon!!), x, y, paint(10f, Color.BLACK, true)); y += 14f }
-                val text = if (p.address.isNotBlank()) p.address else p.title
-                drawLines(c, paint(10f), wrap(paint(10f), text, boxW, 3), x, y, 13f)
+            c.drawText(info.company.ifBlank { "Geotag Camera" }, M, 110f, paint(16f, GRAY, true))
+            c.drawText("Before / After Report", M, 160f, paint(30f, NAVY, true))
+            var y = 196f
+            if (info.project.isNotBlank()) {
+                y = drawLines(c, paint(18f, NAVY), wrap(paint(18f, NAVY), info.project, PW - 2 * M, 2), M, y, 24f)
             }
-
+            y += 12f
+            val label = paint(11f, GRAY)
+            val value = paint(13f, Color.BLACK, true)
+            c.drawText("Created", M, y, label); c.drawText(fmt(System.currentTimeMillis()), M + 100f, y, value); y += 22f
+            c.drawText("Comparisons", M, y, label); c.drawText(groups.size.toString(), M + 100f, y, value); y += 22f
             if (info.notes.isNotBlank()) {
-                var y = 560f
-                c.drawText("Description", M, y, paint(12f, NAVY, true)); y += 18f
-                drawLines(c, paint(12f), wrap(paint(12f), info.notes, PW - 2 * M, 12), M, y, 17f)
+                y += 14f
+                c.drawText("Summary", M, y, paint(12f, NAVY, true)); y += 20f
+                drawLines(c, paint(12f), wrap(paint(12f), info.notes, PW - 2 * M, 16), M, y, 17f)
             }
             footer(c, pageNo)
             doc.finishPage(page)
-            i += 2
+        }
+
+        class Side(val p: ReportPhoto, val label: String, val color: Int, val desc: String)
+
+        groups.forEachIndexed { gi, g ->
+            pageNo++
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(PW, PH, pageNo).create())
+            val c = page.canvas
+            header(c, info, "Before / After")
+            c.drawText(g.title.ifBlank { "Comparison " + (gi + 1) }, M, 104f, paint(20f, NAVY, true))
+
+            val sides = listOf(
+                Side(g.before, "BEFORE", 0xFFE53935.toInt(), g.beforeDesc),
+                Side(g.after, "AFTER", 0xFF16A34A.toInt(), g.afterDesc)
+            )
+            sides.forEachIndexed { k, s ->
+                val x = M + k * (boxW + 16f)
+                val chip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.color }
+                c.drawRoundRect(RectF(x, 120f, x + 70f, 140f), 6f, 6f, chip)
+                c.drawText(s.label, x + 35f, 134f, paint(10f, Color.WHITE, true, Paint.Align.CENTER))
+                val bmp = Img.decode(ctx, s.p.uri, 1200)
+                drawFit(c, bmp, x, 146f, boxW, 300f)
+                bmp?.recycle()
+                var y = 146f + 300f + 18f
+                c.drawText(fmt(s.p.dateMs), x, y, paint(10f, GRAY)); y += 14f
+                c.drawText(if (s.p.hasGps) "Lat " + f6(s.p.lat!!) else "Location not available", x, y, paint(10f, Color.BLACK, true)); y += 13f
+                if (s.p.hasGps) { c.drawText("Long " + f6(s.p.lon!!), x, y, paint(10f, Color.BLACK, true)); y += 14f }
+                val text = if (s.p.address.isNotBlank()) s.p.address else s.p.title
+                y = drawLines(c, paint(10f), wrap(paint(10f), text, boxW, 3), x, y, 13f)
+                if (s.desc.isNotBlank()) {
+                    y += 8f
+                    c.drawText("Description", x, y, paint(10f, NAVY, true)); y += 14f
+                    drawLines(c, paint(11f), wrap(paint(11f), s.desc, boxW, 8), x, y, 15f)
+                }
+            }
+            footer(c, pageNo)
+            doc.finishPage(page)
         }
 
         FileOutputStream(out).use { doc.writeTo(it) }
